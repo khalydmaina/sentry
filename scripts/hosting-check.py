@@ -1,8 +1,9 @@
 import json, urllib.request, uuid
+from ledger_token import auth_headers
 W, C = "http://localhost:6864", "http://localhost:7864"
 def call(base, m, p, b=None):
     d = json.dumps(b).encode() if b is not None else None
-    r = urllib.request.Request(base+p, data=d, method=m, headers={"Content-Type":"application/json"} if d else {})
+    r = urllib.request.Request(base+p, data=d, method=m, headers={**({"Content-Type":"application/json"} if d else {}), **auth_headers(b, p)})
     try: return json.loads(urllib.request.urlopen(r, timeout=30).read() or "null")
     except urllib.error.HTTPError as e: raise SystemExit(f"{m} {base}{p} -> {e.code}\n{e.read().decode()[:300]}")
 party = lambda b,u: call(b,"GET",f"/v2/users/{u}")["user"]["primaryParty"]
@@ -21,7 +22,8 @@ print("bank minted on pebblebox")
 tx = submit(W,"owner",owner,{"CreateCommand":{"templateId":"#sentry:Wallet.Policy:WalletPolicy",
     "createArguments":{"owner":owner,"agent":agent,"issuer":bank,"holding":holding,
     "perTxCap":"200.0000000000","dailyCap":"300.0000000000","allowedCounterparties":[merchant],
-    "autoApproveThreshold":"50.0000000000","windowLength":{"microseconds":"86400000000"},"recentSpends":[]}}})
+    "autoApproveThreshold":"50.0000000000","windowLength":{"microseconds":"86400000000"},"recentSpends":[],
+    "maxHeldPerWindow":"5","recentHeld":[]}}})
 print("owner signed the policy on sandbox")
 
 def acs(base, p):

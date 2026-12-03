@@ -63,7 +63,21 @@ has "owner, asked of pebblebox" && fail "pebblebox received the policy" || pass 
 has "bank," && fail "the bank can see the policy" || pass "the bank sees its holding and not the policy"
 
 section "Agent: four requests, decided by the ledger"
-agent() { node "$ROOT/agent/sentry-agent.mjs" "$@"; }
+# The agent gets its own token and nothing else: CanActAs(agent) on the wallet
+# node. It never sees the signing secret or an admin token.
+AGENT_TOKEN=$(python3 "$ROOT/scripts/ledger_token.py" agent)
+agent() { SENTRY_AGENT_TOKEN="$AGENT_TOKEN" node "$ROOT/agent/sentry-agent.mjs" "$@"; }
+# The agent cannot look up other users, so a party that is not on its
+# allowlist is passed by full id. CI resolves it as the operator.
+STRANGER=$(python3 - "$ROOT" <<'PY'
+import json, sys, urllib.request
+sys.path.insert(0, sys.argv[1] + "/scripts")
+from ledger_token import mint
+r = urllib.request.Request("http://localhost:7864/v2/users/stranger",
+    headers={"Authorization": "Bearer " + mint("participant_admin")})
+print(json.load(urllib.request.urlopen(r))["user"]["primaryParty"])
+PY
+)
 expect() { # label, wanted exit code, agent args...
   local label=$1 want=$2; shift 2
   agent request "$@"; local got=$?
@@ -71,14 +85,16 @@ expect() { # label, wanted exit code, agent args...
 }
 expect "40 to merchant executes"            0 --amount 40 --to merchant --memo "api credits"
 expect "120 to merchant is held"            2 --amount 120 --to merchant --memo "over auto-approve"
-expect "10 to stranger is held"             2 --amount 10 --to stranger --memo "not allowlisted"
+expect "10 to stranger is held"             2 --amount 10 --to "$STRANGER" --memo "not allowlisted"
 expect "5000 to merchant is rejected"       3 --amount 5000 --to merchant --memo "over balance"
 
 section "Agent: commands it is free to send, refused by the ledger"
 agent probe | tee "$OUT/probe.out"
 probe=${PIPESTATUS[0]}
 auth=$(grep -c "DAML_AUTHORIZATION_ERROR" "$OUT/probe.out" || true)
-[ "$probe" -eq 0 ] && [ "$auth" -eq 4 ] && pass "4 of 4 refused with DAML_AUTHORIZATION_ERROR" || fail "probe exit $probe, $auth authorization errors"
+denied=$(grep -c "PERMISSION_DENIED" "$OUT/probe.out" || true)
+[ "$probe" -eq 0 ] && [ "$auth" -eq 4 ] && pass "4 of 4 contract bypasses refused with DAML_AUTHORIZATION_ERROR" || fail "probe exit $probe, $auth authorization errors"
+[ "$probe" -eq 0 ] && [ "$denied" -eq 2 ] && pass "submitting as the owner and self-granting rights refused with PERMISSION_DENIED" || fail "probe exit $probe, $denied permission denials"
 grep -q "Balance before: 960.00" "$OUT/probe.out" && grep -q "Balance after:  960.00" "$OUT/probe.out" \
   && pass "balance 960.00 before and after" || fail "balance moved during the probe"
 

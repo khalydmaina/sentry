@@ -24,6 +24,7 @@ data Limits = Limits
     dailyCap : Decimal
     autoApproveThreshold : Decimal
     windowLength : RelTime
+    maxHeldPerWindow : Int
   deriving (Eq, Show)
 
 defaultLimits : Limits
@@ -33,6 +34,7 @@ defaultLimits = Limits with
   dailyCap = 300.0
   autoApproveThreshold = 50.0
   windowLength = hours 24
+  maxHeldPerWindow = 5
 
 -- | Script runs derive party ids deterministically from the hint, so a second
 -- run against the same ledger collides. Suffixing hints with the number of
@@ -70,6 +72,8 @@ setupWorldNamed suffix limits = do
       autoApproveThreshold = limits.autoApproveThreshold
       windowLength = limits.windowLength
       recentSpends = []
+      maxHeldPerWindow = limits.maxHeldPerWindow
+      recentHeld = []
   pure World with ..
 
 -- | The one live policy between this owner and agent.
@@ -79,6 +83,14 @@ currentPolicy w = do
   case filter (\(_, p) -> p.agent == w.agent) policies of
     [p] -> pure p
     ps -> abort ("expected exactly one live policy, found " <> show (length ps))
+
+-- | The live policy between this owner and agent for one asset.
+currentPolicyFor : World -> Party -> Script (ContractId WalletPolicy, WalletPolicy)
+currentPolicyFor w issuer = do
+  policies <- query @WalletPolicy w.owner
+  case filter (\(_, p) -> p.agent == w.agent && p.issuer == issuer) policies of
+    [p] -> pure p
+    ps -> abort ("expected exactly one live policy for this asset, found " <> show (length ps))
 
 -- | Submits a request as the agent against whatever policy is live right now.
 request : World -> Decimal -> Party -> Script Outcome

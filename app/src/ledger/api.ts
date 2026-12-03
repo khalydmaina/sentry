@@ -35,12 +35,20 @@ export class LedgerError extends Error {
   }
 }
 
-async function call<T>(method: 'GET' | 'POST', path: string, body?: unknown): Promise<T> {
+/**
+ * `as` names the ledger user a call is made for. The dev server turns it into
+ * that user's token (see vite.config.ts), so the participant checks the user's
+ * own rights; without it the call is a read made as the read-only `reader`.
+ */
+async function call<T>(method: 'GET' | 'POST', path: string, body?: unknown, as?: string): Promise<T> {
   let res: Response
+  const headers: Record<string, string> = {}
+  if (body !== undefined) headers['Content-Type'] = 'application/json'
+  if (as) headers['X-Sentry-User'] = as
   try {
     res = await fetch(path, {
       method,
-      headers: body === undefined ? undefined : { 'Content-Type': 'application/json' },
+      headers,
       body: body === undefined ? undefined : JSON.stringify(body),
     })
   } catch {
@@ -54,7 +62,10 @@ async function call<T>(method: 'GET' | 'POST', path: string, body?: unknown): Pr
     // The Vite proxy answers with plain text when the ledger is down.
   }
   if (!res.ok) {
-    const err = (json ?? {}) as { code?: string; cause?: string }
+    const err = (json ?? {}) as { code?: string; cause?: string; grpcCodeValue?: number }
+    // Canton hides auth failures behind code "NA" and gives only the gRPC status.
+    if (err.code === 'NA' && err.grpcCodeValue === 7) err.code = 'PERMISSION_DENIED'
+    if (err.code === 'NA' && err.grpcCodeValue === 16) err.code = 'UNAUTHENTICATED'
     if (res.status >= 500 && !err.code) throw new LedgerError(res.status, 'LEDGER_UNREACHABLE', 'The JSON Ledger API did not answer.')
     throw new LedgerError(res.status, err.code ?? `HTTP_${res.status}`, err.cause ?? text)
   }
@@ -84,7 +95,8 @@ function prefix(node: Node): string {
 }
 
 export async function userParty(userId: string, node: Node = 'wallet'): Promise<string> {
-  const r = await call<{ user: { primaryParty: string } }>('GET', `${prefix(node)}/v2/users/${encodeURIComponent(userId)}`)
+  // A user may read its own record; reading anyone else's needs an admin.
+  const r = await call<{ user: { primaryParty: string } }>('GET', `${prefix(node)}/v2/users/${encodeURIComponent(userId)}`, undefined, userId)
   return r.user.primaryParty
 }
 
@@ -192,6 +204,6 @@ export async function submit(userId: string, party: string, command: Command, no
       // fact expressed here as readAs.
       ...(readAs?.length ? { readAs } : {}),
     },
-  })
+  }, userId)
   return r.transaction
 }

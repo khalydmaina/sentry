@@ -42,6 +42,10 @@ declare -a NAMES=(
   "balance check boundary"
   "positive-amount guard weakened"
   "rolling window boundary"
+  "held-request limit boundary"
+  "held-request window boundary"
+  "approval asset check removed"
+  "approval re-check removed"
 )
 declare -a FIND=(
   'amount > p.perTxCap'
@@ -51,6 +55,10 @@ declare -a FIND=(
   'amount > h.amount'
   '(amount > 0.0)'
   'subTime now t < p.windowLength'
+  'length held >= maxHeldPerWindow'
+  '\t -> subTime now t < p.windowLength'
+  '&& policy.issuer == issuer)'
+  '(null unseen)'
 )
 declare -a REPL=(
   'amount >= p.perTxCap'
@@ -60,6 +68,10 @@ declare -a REPL=(
   'amount >= h.amount'
   '(amount >= 0.0)'
   'subTime now t <= p.windowLength'
+  'length held > maxHeldPerWindow'
+  '\t -> subTime now t <= p.windowLength'
+  ')'
+  '(True)'
 )
 
 caught=0; total=0; skipped=0

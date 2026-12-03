@@ -19,6 +19,9 @@ reasonOverDailyCap = "exceeds daily cap"
 reasonAboveThreshold : Text
 reasonAboveThreshold = "above auto-approve threshold, owner sign-off required"
 
+reasonTooManyHeld : Text
+reasonTooManyHeld = "too many held requests in the window"
+
 data SpendResult = SpendResult
   with
     newPolicy : ContractId WalletPolicy
@@ -34,6 +37,10 @@ data Outcome
 -- | Agent spends still inside the rolling window at `now`.
 liveSpends : Time -> WalletPolicy -> [(Time, Decimal)]
 liveSpends now p = filter (\(t, _) -> subTime now t < p.windowLength) p.recentSpends
+
+-- | Requests the agent escalated that are still inside the rolling window.
+liveHeld : Time -> WalletPolicy -> [Time]
+liveHeld now p = filter (\t -> subTime now t < p.windowLength) p.recentHeld
 
 -- | Every policy rule the request breaks. Balance is checked separately
 -- because no owner sign-off can fix it.
@@ -79,6 +86,11 @@ template WalletPolicy
     autoApproveThreshold : Decimal
     windowLength : RelTime
     recentSpends : [(Time, Decimal)]
+    maxHeldPerWindow : Int
+      -- ^ How many requests the agent may escalate to the owner per rolling
+      -- window. Without it a misbehaving agent can flood the owner with held
+      -- requests until one gets approved by mistake.
+    recentHeld : [Time]
   where
     signatory owner
     observer agent
@@ -87,9 +99,11 @@ template WalletPolicy
       && dailyCap >= 0.0
       && autoApproveThreshold >= 0.0
       && windowLength > seconds 0
+      && maxHeldPerWindow >= 0
 
-    -- Nonconsuming: only the branch that moves money archives and replaces
-    -- the policy, so escalations and rejections never block a real spend.
+    -- Nonconsuming so a rejection never blocks a real spend. The branches that
+    -- change what the policy remembers (a spend, or an escalation counted
+    -- against maxHeldPerWindow) archive it and write the replacement.
     nonconsuming choice RequestTransfer : Outcome
       with
         amount : Decimal
@@ -114,10 +128,21 @@ template WalletPolicy
               then do
                 archive self
                 Executed <$> executeSpend this counterparty amount memo AutoApproved ((now, amount) :: live) now
-              else Escalated <$> create PendingApproval with
-                owner; agent; counterparty; amount; memo
-                reasons = if null failures then [reasonAboveThreshold] else failures
-                requestedAt = now
+              else do
+                let held = liveHeld now this
+                if length held >= maxHeldPerWindow
+                  then Rejected <$> create RejectedTransfer with
+                    owner; agent; counterparty; amount; memo
+                    reasons = reasonTooManyHeld :: failures
+                    via = AutoRejected
+                    rejectedAt = now
+                  else do
+                    archive self
+                    _ <- create this with recentSpends = live; recentHeld = now :: held
+                    Escalated <$> create PendingApproval with
+                      owner; agent; issuer; counterparty; amount; memo
+                      reasons = if null failures then [reasonAboveThreshold] else failures
+                      requestedAt = now
 
     -- The owner spending their own funds: no caps, and not counted against
     -- the agent's window. Exists so owner spends keep `holding` current.
@@ -139,6 +164,7 @@ template WalletPolicy
         newAllowedCounterparties : [Party]
         newAutoApproveThreshold : Decimal
         newWindowLength : RelTime
+        newMaxHeldPerWindow : Int
       controller owner
       do
         h <- fetch newHolding
@@ -152,12 +178,16 @@ template WalletPolicy
           allowedCounterparties = newAllowedCounterparties
           autoApproveThreshold = newAutoApproveThreshold
           windowLength = newWindowLength
+          maxHeldPerWindow = newMaxHeldPerWindow
 
 -- | An out-of-policy request waiting on the owner.
 template PendingApproval
   with
     owner : Party
     agent : Party
+    issuer : Party
+      -- ^ The asset this request spends. An owner with two wallets for the
+      -- same agent cannot approve it against the other one.
     counterparty : Party
     amount : Decimal
     memo : Text
@@ -168,6 +198,13 @@ template PendingApproval
 
     -- `freshPolicy` must be looked up right before the call: every spend
     -- replaces the policy contract.
+    --
+    -- The owner is shown `reasons`, worked out when the agent asked. The
+    -- policy may have tightened since (a counterparty removed after a
+    -- compromise, or the window filled up), so the request is checked again
+    -- here, and an approval is refused if the current policy objects to
+    -- something the owner was never shown. The owner can reject it instead,
+    -- and the agent can ask again under the new rules.
     choice Approve : Outcome
       with
         freshPolicy : ContractId WalletPolicy
@@ -175,8 +212,11 @@ template PendingApproval
       do
         policy <- fetch freshPolicy
         assertMsg "policy belongs to a different wallet"
-          (policy.owner == owner && policy.agent == agent)
+          (policy.owner == owner && policy.agent == agent && policy.issuer == issuer)
         now <- getTime
+        let windowTotal = sum (map snd (liveSpends now policy))
+            unseen = filter (`notElem` reasons) (policyFailures policy windowTotal counterparty amount)
+        assertMsg ("the policy changed since this request was held: " <> show unseen) (null unseen)
         h <- fetch policy.holding
         if amount > h.amount
           then Rejected <$> create RejectedTransfer with

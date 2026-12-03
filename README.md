@@ -4,6 +4,8 @@
 
 Spending limits an AI agent cannot argue with, enforced by Canton's ledger instead of wallet software. The owner signs a `WalletPolicy` delegating limited authority to an agent. `RequestTransfer` is the agent's only way to move funds: in-policy spends execute immediately, anything else becomes a `PendingApproval` for the owner, and insufficient balance is rejected. The policy is visible only to the owner and the agent.
 
+An approval is checked again against the policy as it stands when the owner approves, and is refused if the policy now objects to something the owner was not shown (a counterparty removed after the request was held, say). An agent can escalate at most `maxHeldPerWindow` requests per window, so it cannot bury the owner in approvals.
+
 HackCanton Season 3 entry. Live explainer: https://sentry-canton.vercel.app
 Pitch deck: [docs/pitch/sentry-pitch.pdf](docs/pitch/sentry-pitch.pdf) (10 slides; source in `docs/pitch/deck.html`)
 
@@ -37,7 +39,7 @@ git clone https://github.com/khalydmaina/sentry && cd sentry
 ```
 
 It runs the Daml tests, starts three Canton participants, creates a wallet,
-sends the agent's four requests and the four forbidden commands, checks which
+sends the agent's four requests and the six forbidden commands, checks which
 node holds the policy, runs a governed release and takes a host offline. Each
 check prints `PASS` or `FAIL`, and it ends with `Every claim held.` Expect
 roughly 5 to 10 minutes, most of it the ledger starting. It stops the ledger
@@ -53,8 +55,9 @@ every push.
 
 ```sh
 python3 scripts/hosting-check.py            # terminal 2: creates a wallet, prints who holds the policy
+export SENTRY_AGENT_TOKEN=$(python3 scripts/ledger_token.py agent)   # the agent's credential, valid 10 minutes
 node agent/sentry-agent.mjs request --amount 40 --to merchant
-node agent/sentry-agent.mjs probe           # 4 of 4 refused, balance unchanged
+node agent/sentry-agent.mjs probe           # 6 of 6 refused, balance unchanged
 cd app && npm install && npm run dev        # the desk, at http://localhost:5173
 ```
 
@@ -305,6 +308,12 @@ node agent/sentry-agent.mjs request --amount 40 --to merchant --memo "api credit
 node agent/sentry-agent.mjs probe
 ```
 
+The participants require a token, and the agent's is the only one it gets:
+
+```sh
+export SENTRY_AGENT_TOKEN=$(python3 scripts/ledger_token.py agent)
+```
+
 `request` prints what the ledger decided, not what the script decided:
 
 ```
@@ -314,24 +323,50 @@ HELD       10.00 to Stranger     waiting on the owner: counterparty not allowlis
 REJECTED 5000.00 to Merchant     insufficient balance
 ```
 
-`probe` is the claim worth checking. It sends four commands the agent is
+The agent's token cannot look up other users, so a counterparty that is not
+on its allowlist (the stranger above) is passed by its full party id.
+
+`probe` is the claim worth checking. It sends six commands the agent is
 perfectly free to send, and shows the ledger refusing each one:
 
 ```
-REFUSED    move the holding directly      DAML_AUTHORIZATION_ERROR
-REFUSED    spend as the owner             DAML_AUTHORIZATION_ERROR
-REFUSED    raise its own caps             DAML_AUTHORIZATION_ERROR
-REFUSED    mint itself a holding          DAML_AUTHORIZATION_ERROR
+REFUSED    move the holding directly                 DAML_AUTHORIZATION_ERROR
+REFUSED    spend as the owner                        DAML_AUTHORIZATION_ERROR
+REFUSED    raise its own caps                        DAML_AUTHORIZATION_ERROR
+REFUSED    mint itself a holding                     DAML_AUTHORIZATION_ERROR
+REFUSED    submit as the owner, moving the holding   PERMISSION_DENIED
+REFUSED    grant itself the owner's rights           PERMISSION_DENIED
 ```
 
 The balance is unchanged afterwards. Nothing in the script enforces this:
-delete every check in it and the agent still cannot do any of those things,
-because the contracts give it exactly one choice.
+delete every check in it and the agent still cannot do any of those things.
+
+The first four stay inside the agent's own party, and the contracts refuse
+them because they give the agent exactly one choice. The last two step outside
+it. Nothing in a Daml contract stops a client from writing the owner's party
+into `actAs`; the participant does, by checking the token. Each participant
+runs with JWT auth, and the `agent` ledger user holds `CanActAs(agent)` and
+nothing else, so its token cannot act as the owner or grant itself more. Until
+December 2026 the sandbox ran without auth, and an agent that wrote the
+owner's party into `actAs` could move the whole holding with no contract
+consulted. That is the bypass these two lines now check for.
 
 Configure with `SENTRY_WALLET_API`, `SENTRY_COUNTERPARTY_API`,
-`SENTRY_AGENT_USER` and `SENTRY_AGENT_TOKEN`. On the local sandbox the
-participant requires no token, so the credential is not yet the thing keeping
-the agent honest; the contract is.
+`SENTRY_AGENT_USER` and `SENTRY_AGENT_TOKEN`.
+
+### Tokens, locally
+
+`scripts/ledger.sh` writes a fresh signing secret to `.ledger/secret` on every
+run, and `scripts/ledger_token.py <user>` mints a 10-minute HS256 token for one
+ledger user from it. Setup runs as `participant_admin`. Each demo user gets
+`CanActAs` for its own party; the governance members also get `CanReadAs` for
+the owner, which is how they read the rules they vote under; a `reader` user
+with `CanReadAsAnyParty` and no submission rights answers the privacy matrix.
+The desk's dev server holds the secret and mints a token for whichever seat a
+request is made from, so the secret never reaches the browser; keep it on
+localhost. The agent never sees the secret. HS256 with a shared secret is for
+local and CI use only: a real deployment uses an identity provider's RS256 or
+ES256 tokens, and the owner never holds a key the agent could sign with.
 
 ## Build and test the contracts
 
@@ -355,7 +390,7 @@ dpm script --dar .daml/dist/sentry-test-0.1.0.dar --upload-dar true \
 
 ### Are the tests worth anything?
 
-A passing suite proves the tests run, not that they would catch a mistake. `scripts/mutants.sh` makes seven one-character changes to the rules that decide whether money moves, and checks the suite fails on each:
+A passing suite proves the tests run, not that they would catch a mistake. `scripts/mutants.sh` makes eleven small changes to the rules that decide whether money moves, and checks the suite fails on each:
 
 ```sh
 ./scripts/mutants.sh
@@ -369,11 +404,15 @@ allowlist check removed            | caught
 balance check boundary             | caught
 positive-amount guard weakened     | caught
 rolling window boundary            | caught
+held-request limit boundary        | caught
+held-request window boundary       | caught
+approval asset check removed       | caught
+approval re-check removed          | caught
 
-7 of 7 mutants caught
+11 of 11 mutants caught
 ```
 
-It restores the contract with `git checkout`, so an interrupted run cannot leave a mutant behind. The first run of this scored 5 of 7: spending exactly the balance and a zero-amount request to an unlisted counterparty were both untested. Those two tests exist now.
+It restores the contract with `git checkout`, so an interrupted run cannot leave a mutant behind, and for the same reason it discards uncommitted edits to `Policy.daml`: commit first. The first run of this scored 5 of 7: spending exactly the balance and a zero-amount request to an unlisted counterparty were both untested. Those two tests exist now.
 
 Canton refuses a changed package with a name and version it has already seen (`KNOWN_PACKAGE_VERSION`). After editing Daml, restart the ledger script or bump `version` in the relevant `daml.yaml`.
 
@@ -386,7 +425,7 @@ boots the three participants, and fails if any answer differs from what this
 README says.
 
 ```
-PASS  31 scripts pass, 0 fail
+PASS  35 scripts pass, 0 fail
 PASS  sandbox (hosts the owner) holds the policy
 PASS  sidebox (second host) holds the policy
 PASS  pebblebox never received the policy, even asked as the owner
@@ -395,7 +434,8 @@ PASS  40 to merchant executes
 PASS  120 to merchant is held
 PASS  10 to stranger is held
 PASS  5000 to merchant is rejected
-PASS  4 of 4 refused with DAML_AUTHORIZATION_ERROR
+PASS  4 of 4 contract bypasses refused with DAML_AUTHORIZATION_ERROR
+PASS  submitting as the owner and self-granting rights refused with PERMISSION_DENIED
 PASS  balance 960.00 before and after
 PASS  refused at 1 of 2
 PASS  settled at 2 of 2
@@ -408,14 +448,16 @@ A second job runs the mutants. The same script runs locally with
 ## Known limitations
 
 - The issuer can archive a holding directly, which leaves `policy.holding` pointing at a dead contract until `UpdatePolicy` repoints it.
-- Nothing limits how many `PendingApproval`s an agent can raise.
+- `maxHeldPerWindow` limits how many requests the agent can escalate per window, but auto-rejections (over balance, over that limit) are not limited and each writes a `RejectedTransfer` record.
+- The rolling window is measured in ledger time, which the submitting participant picks within Canton's tolerance of record time. An agent on its own participant could shift its window by up to that tolerance: negligible against a 24-hour window, not against the demo's 2-minute one.
 - Funds sent to the owner land in a second holding the policy does not track.
 - `dailyCap` bounds the total spent in a window, not the number of spends, so many tiny spends grow `recentSpends`.
 - The asset model is self-contained, not wired to Canton Coin or a token standard.
 - The outsider and stranger share the counterparty node with the bank and the merchant, so their empty views are the ledger API's per-party filter. The claim demonstrated across nodes is the bank's and the merchant's: the participant hosting them never receives the policy.
 - All three participants run in-memory, so everything is thrown away when the ledger stops.
 - A wallet-connected owner onboards with their own party, but the issuer mints on request with no checks, which is a demo faucet rather than a funding model.
-- No participant requires authentication, which is appropriate for a local demo and not for anything else.
+- The participants' tokens are HS256 from a per-run shared secret, fine for a local demo and CI and nothing else.
+- The owner and the agent are hosted on the same participant. Auth keeps the agent's token from acting as the owner there; hosting the agent on its own participant would mean the agent's node cannot submit for the owner at all, whatever token it holds.
 - No real wallet extension has signed against Sentry yet; the wallet path is exercised with the stand-in described under Connecting a wallet.
 
 ## License

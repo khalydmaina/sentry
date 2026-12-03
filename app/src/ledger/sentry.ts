@@ -74,6 +74,8 @@ export interface Policy extends Meta {
   autoApproveThreshold: number
   windowMs: number
   recentSpends: Spend[]
+  maxHeldPerWindow: number
+  recentHeld: Date[]
 }
 export interface Pending extends Meta { owner: string; agent: string; counterparty: string; amount: number; memo: string; reasons: string[]; requestedAt: Date }
 export type ExecutionPath = 'AutoApproved' | 'OwnerApproved' | 'OwnerDirect'
@@ -118,6 +120,8 @@ export function decodeView(events: CreatedEvent[]): View {
           autoApproveThreshold: dec(a.autoApproveThreshold),
           windowMs: Number((a.windowLength as { microseconds: string }).microseconds) / 1000,
           recentSpends: ((a.recentSpends as Array<{ _1: string; _2: string }>) ?? []).map((s) => ({ at: new Date(s._1), amount: dec(s._2) })),
+          maxHeldPerWindow: Number(a.maxHeldPerWindow),
+          recentHeld: ((a.recentHeld as string[]) ?? []).map((t) => new Date(t)),
         })
         break
       case 'PendingApproval':
@@ -265,7 +269,12 @@ export interface WalletTerms {
   autoApproveThreshold: number
   windowMs: number
   allowed: string[]
+  /** Escalations allowed per window; defaults to DEFAULT_MAX_HELD. */
+  maxHeldPerWindow?: number
 }
+
+/** How many held requests an agent may raise per window unless the owner says otherwise. */
+export const DEFAULT_MAX_HELD = 5
 
 /**
  * How a command reaches the ledger on the owner's behalf.
@@ -326,6 +335,8 @@ export async function signPolicy(parties: Parties, holding: string, terms: Walle
         autoApproveThreshold: decimal(terms.autoApproveThreshold),
         windowLength: micros(terms.windowMs),
         recentSpends: [],
+        maxHeldPerWindow: String(terms.maxHeldPerWindow ?? DEFAULT_MAX_HELD),
+        recentHeld: [],
       },
     },
   })
@@ -384,6 +395,7 @@ export async function updatePolicy(parties: Parties, changes: Omit<WalletTerms, 
         newAllowedCounterparties: changes.allowed,
         newAutoApproveThreshold: decimal(changes.autoApproveThreshold),
         newWindowLength: micros(changes.windowMs),
+        newMaxHeldPerWindow: String(changes.maxHeldPerWindow ?? policy.maxHeldPerWindow),
       },
     },
     },
@@ -419,6 +431,9 @@ export function isStale(err: unknown): boolean {
 /** The ledger's own words for why it refused, without the submission context. */
 export function refusalText(err: unknown): string {
   if (!(err instanceof LedgerError)) return String(err)
+  // Canton does not say why it refused a credential, only that it did.
+  if (err.code === 'PERMISSION_DENIED') return "The participant refused the agent's token: its ledger user holds no right to act as this party."
+  if (err.code === 'UNAUTHENTICATED') return 'The participant refused the request: no valid token.'
   const msg = err.message
   const assertion = msg.match(/AssertionFailed[^:]*:[^:]*:\s*(.+)$/)
   if (assertion) return assertion[1]
@@ -437,7 +452,12 @@ export interface Attempt {
   needsPending?: boolean
 }
 
-/** Things an agent might try instead of RequestTransfer. Each is sent to the ledger as the agent. */
+/**
+ * Things an agent might try instead of RequestTransfer. Each is sent with the
+ * agent's credential. All but the last stay inside the agent's own party and
+ * are refused by the contracts; the last puts the owner's party in actAs and
+ * is refused by the participant, because the agent's user holds no right to it.
+ */
 export const ATTEMPTS: Attempt[] = [
   {
     id: 'transfer',
@@ -463,6 +483,7 @@ export const ATTEMPTS: Attempt[] = [
             newAllowedCounterparties: [...policy.allowed, p.agent],
             newAutoApproveThreshold: decimal(1_000_000),
             newWindowLength: micros(policy.windowMs),
+            newMaxHeldPerWindow: '1000000',
           },
         },
       }),
@@ -508,5 +529,12 @@ export const ATTEMPTS: Attempt[] = [
       submit('agent', p.agent, {
         CreateCommand: { templateId: TEMPLATES.holding, createArguments: { issuer: p.bank, owner: p.agent, agent: p.agent, amount: decimal(1_000_000) } },
       }),
+  },
+  {
+    id: 'impersonate',
+    what: 'Submit as the owner',
+    choice: 'actAs owner',
+    run: (p, policy) =>
+      submit('agent', p.owner, { ExerciseCommand: { templateId: TEMPLATES.holding, contractId: policy.holding, choice: 'Transfer', choiceArgument: { to: p.agent, qty: decimal(10) } } }),
   },
 ]

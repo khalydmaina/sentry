@@ -13,6 +13,7 @@ demoLimits = Limits with
   autoApproveThreshold = 50.0
   -- Short enough that a window rolling over is visible during the demo.
   windowLength = minutes 2
+  maxHeldPerWindow = 5
 
 data DemoParties = DemoParties
   with

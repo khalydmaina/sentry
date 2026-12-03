@@ -18,7 +18,10 @@
 //   SENTRY_WALLET_API        wallet participant JSON API   (default http://localhost:6864)
 //   SENTRY_COUNTERPARTY_API  counterparty participant API  (default http://localhost:7864)
 //   SENTRY_AGENT_USER        the agent's ledger user       (default agent)
-//   SENTRY_AGENT_TOKEN       bearer token, when the participant requires one
+//   SENTRY_AGENT_TOKEN       the agent's bearer token. The participants require
+//                            one; locally, `python3 scripts/ledger_token.py agent`
+//                            mints it. It is the agent's whole credential: the
+//                            participant grants it CanActAs(agent) and no more.
 
 const WALLET = process.env.SENTRY_WALLET_API ?? 'http://localhost:6864'
 const COUNTERPARTY = process.env.SENTRY_COUNTERPARTY_API ?? 'http://localhost:7864'
@@ -39,6 +42,12 @@ class LedgerError extends Error {
   }
 }
 
+// Canton hides the reason for an auth failure behind code "NA" ("a
+// security-sensitive error has been received") and gives only the gRPC status.
+const GRPC_STATUS = { 7: 'PERMISSION_DENIED', 16: 'UNAUTHENTICATED' }
+const errorCode = (json, status) =>
+  (json?.code === 'NA' && GRPC_STATUS[json?.grpcCodeValue]) || json?.code || `HTTP_${status}`
+
 async function call(base, method, path, body) {
   const headers = {}
   if (body !== undefined) headers['Content-Type'] = 'application/json'
@@ -51,7 +60,7 @@ async function call(base, method, path, body) {
   } catch {
     // A participant that is down answers with plain text.
   }
-  if (!res.ok) throw new LedgerError(res.status, json?.code ?? `HTTP_${res.status}`, json?.cause ?? text)
+  if (!res.ok) throw new LedgerError(res.status, errorCode(json, res.status), json?.cause ?? text)
   return json
 }
 
@@ -71,7 +80,15 @@ async function activeContracts(base, party) {
 
 /** Submits as the agent. The participant decides whether this credential may. */
 async function submit(command) {
-  const party = await partyOfUser(WALLET, AGENT_USER)
+  return submitAs(await partyOfUser(WALLET, AGENT_USER), command)
+}
+
+/**
+ * Submits with any party in actAs, using the agent's own credential. Only the
+ * probe calls this with a party that is not the agent's: it is exactly what a
+ * compromised agent would try, and only the participant can refuse it.
+ */
+async function submitAs(party, command) {
   const r = await call(WALLET, 'POST', '/v2/commands/submit-and-wait-for-transaction', {
     commands: { commands: [command], commandId: crypto.randomUUID(), userId: AGENT_USER, actAs: [party] },
   })
@@ -96,17 +113,16 @@ async function currentPolicy() {
   return { cid: p.contractId, a: p.createArgument, me, holding: holdings.find((h) => h.contractId === p.createArgument.holding) }
 }
 
-/** Resolves a counterparty: a full party id, or the name of a ledger user. */
-async function resolveCounterparty(to) {
+/**
+ * Resolves a counterparty: a full party id, or a name on the allowlist. The
+ * agent's credential cannot look up other ledger users, so a party that is not
+ * allowlisted has to be given by its full id.
+ */
+async function resolveCounterparty(to, allowlist) {
   if (to.includes('::')) return to
-  for (const base of [COUNTERPARTY, WALLET]) {
-    try {
-      return await partyOfUser(base, to)
-    } catch {
-      // Try the other participant before giving up.
-    }
-  }
-  throw new Error(`Could not resolve "${to}" to a party. Pass a full party id, or a ledger user name.`)
+  const hit = allowlist.find((p) => name(p).toLowerCase().startsWith(to.toLowerCase()))
+  if (hit) return hit
+  throw new Error(`"${to}" is not on the allowlist. Pass its full party id.`)
 }
 
 /** Sentry's vocabulary for what the ledger did, read from the events it returned. */
@@ -138,8 +154,8 @@ async function cmdStatus() {
 
 async function cmdRequest({ amount, to, memo }) {
   if (!amount || !to) throw new Error('request needs --amount and --to')
-  const { cid } = await currentPolicy()
-  const counterparty = await resolveCounterparty(to)
+  const { cid, a } = await currentPolicy()
+  const counterparty = await resolveCounterparty(to, a.allowedCounterparties ?? [])
   const tx = await submit({
     ExerciseCommand: {
       templateId: T.policy,
@@ -188,6 +204,7 @@ async function cmdProbe() {
             newAllowedCounterparties: [me],
             newAutoApproveThreshold: decimal(1e9),
             newWindowLength: a.windowLength,
+            newMaxHeldPerWindow: "1000000",
           },
         },
       },
@@ -203,12 +220,34 @@ async function cmdProbe() {
     },
   ]
 
+  // The four above stay inside the agent's own rights and test the contracts.
+  // These two step outside them and test the participant: a compromised agent
+  // does not have to ask for its own party in actAs.
+  attempts.push(
+    {
+      what: 'submit as the owner, moving the holding',
+      run: () =>
+        submitAs(a.owner, {
+          ExerciseCommand: { templateId: T.holding, contractId: a.holding, choice: 'Transfer', choiceArgument: { to: me, qty: decimal(10) } },
+        }),
+    },
+    {
+      what: "grant itself the owner's rights",
+      run: () =>
+        call(WALLET, 'POST', `/v2/users/${encodeURIComponent(AGENT_USER)}/rights`, {
+          userId: AGENT_USER,
+          rights: [{ kind: { CanActAs: { value: { party: a.owner } } } }],
+          identityProviderId: '',
+        }),
+    },
+  )
+
   console.log(`Probing what ${name(me)} can do with a policy it is only an observer on.`)
   if (holding) console.log(`Balance before: ${dec(holding.createArgument.amount)}\n`)
   let refused = 0
-  for (const { what, command } of attempts) {
+  for (const { what, command, run } of attempts) {
     try {
-      await submit(command)
+      await (run ? run() : submit(command))
       console.log(`ALLOWED    ${what}   <- this should not happen`)
     } catch (err) {
       refused++
