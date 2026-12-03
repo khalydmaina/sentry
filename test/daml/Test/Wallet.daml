@@ -84,8 +84,10 @@ testUnlistedCounterpartyEscalates = script do
   pendingCid <- request w 10.0 w.stranger >>= expectEscalated
   Some pending <- queryContractId w.owner pendingCid
   pending.reasons === [reasonNotAllowlisted]
-  (cid, _) <- currentPolicy w
-  cid === w.policy
+  -- The escalation is remembered against maxHeldPerWindow; nothing was spent.
+  (_, p) <- currentPolicy w
+  length p.recentHeld === 1
+  p.recentSpends === []
   balanceOf w.owner >>= (=== 1000.0)
 
 testPerTxCapEscalates : Script ()
@@ -171,6 +173,7 @@ testUpdatePolicyChecksHolding = script do
         newAllowedCounterparties = p.allowedCounterparties
         newAutoApproveThreshold = p.autoApproveThreshold
         newWindowLength = p.windowLength
+        newMaxHeldPerWindow = p.maxHeldPerWindow
   submitMustFail w.owner (update invisible)
   newCid <- submit w.owner (update p.holding)
   Some updated <- queryContractId w.owner newCid
@@ -222,9 +225,94 @@ testApproveRefusesAnotherWalletsPolicy = script do
       autoApproveThreshold = 0.0
       windowLength = hours 24
       recentSpends = []
+      maxHeldPerWindow = 5
+      recentHeld = []
   pendingCid <- request w 100.0 w.merchant >>= expectEscalated
   submitMustFail w.owner do
     exerciseCmd pendingCid Approve with freshPolicy = otherPolicy
+
+-- Same owner, same agent, a second asset: a request held on one wallet
+-- cannot be paid out of the other.
+testApproveRefusesAnotherAssetsPolicy : Script ()
+testApproveRefusesAnotherAssetsPolicy = script do
+  w <- setupWorld defaultLimits
+  otherBank <- uniqueParty "OtherBank"
+  otherHolding <- submit otherBank do
+    createCmd WalletHolding with issuer = otherBank; owner = w.owner; agent = w.agent; amount = 1000.0
+  otherPolicy <- submit w.owner do
+    createCmd WalletPolicy with
+      owner = w.owner
+      agent = w.agent
+      issuer = otherBank
+      holding = otherHolding
+      perTxCap = 1000.0
+      dailyCap = 1000.0
+      allowedCounterparties = [w.merchant]
+      autoApproveThreshold = 0.0
+      windowLength = hours 24
+      recentSpends = []
+      maxHeldPerWindow = 5
+      recentHeld = []
+  (cid, _) <- currentPolicyFor w w.bank
+  outcome <- submit w.agent do
+    exerciseCmd cid RequestTransfer with amount = 100.0; counterparty = w.merchant; memo = "test"
+  pendingCid <- expectEscalated outcome
+  submitMustFail w.owner do
+    exerciseCmd pendingCid Approve with freshPolicy = otherPolicy
+  (fresh, _) <- currentPolicyFor w w.bank
+  submit w.owner (exerciseCmd pendingCid Approve with freshPolicy = fresh) >>= expectExecuted
+  pure ()
+
+-- The owner removes a counterparty after a request to it was held. Approving
+-- that request now would pay someone the owner has since cut off, on the
+-- strength of reasons that are no longer the whole story, so it is refused.
+testApproveRefusesWhenPolicyTightened : Script ()
+testApproveRefusesWhenPolicyTightened = script do
+  w <- setupWorld defaultLimits
+  pendingCid <- request w 100.0 w.merchant >>= expectEscalated
+  (cid, p) <- currentPolicy w
+  submit w.owner do
+    exerciseCmd cid UpdatePolicy with
+      newHolding = p.holding
+      newPerTxCap = p.perTxCap
+      newDailyCap = p.dailyCap
+      newAllowedCounterparties = []
+      newAutoApproveThreshold = p.autoApproveThreshold
+      newWindowLength = p.windowLength
+      newMaxHeldPerWindow = p.maxHeldPerWindow
+  (fresh, _) <- currentPolicy w
+  submitMustFail w.owner do
+    exerciseCmd pendingCid Approve with freshPolicy = fresh
+  balanceOf w.merchant >>= (=== 0.0)
+  -- The owner can still refuse it, and that is recorded.
+  submit w.owner do exerciseCmd pendingCid Reject
+  pure ()
+
+-- Approval is still an override for the reasons the owner was shown.
+testApproveOverridesTheReasonsShown : Script ()
+testApproveOverridesTheReasonsShown = script do
+  w <- setupWorld defaultLimits
+  pendingCid <- request w 250.0 w.stranger >>= expectEscalated
+  (fresh, _) <- currentPolicy w
+  submit w.owner (exerciseCmd pendingCid Approve with freshPolicy = fresh) >>= expectExecuted
+  balanceOf w.stranger >>= (=== 250.0)
+
+-- An agent cannot bury the owner in held requests: past maxHeldPerWindow in
+-- one window, further escalations are refused without asking anyone, and the
+-- allowance comes back as the window rolls.
+testHeldRequestsAreCapped : Script ()
+testHeldRequestsAreCapped = script do
+  w <- setupWorld defaultLimits with maxHeldPerWindow = 2
+  request w 100.0 w.merchant >>= expectEscalated
+  request w 10.0 w.stranger >>= expectEscalated
+  rejectedCid <- request w 100.0 w.merchant >>= expectRejected
+  Some rejected <- queryContractId w.owner rejectedCid
+  rejected.reasons === [reasonTooManyHeld]
+  -- Spends inside the auto-approve threshold are not escalations and still work.
+  request w 40.0 w.merchant >>= expectExecuted
+  passTime (hours 24)
+  request w 100.0 w.merchant >>= expectEscalated
+  pure ()
 
 testRejectKeepsReasons : Script ()
 testRejectKeepsReasons = script do
@@ -276,6 +364,7 @@ testAgentHasNoOtherPath = script do
       newAllowedCounterparties = [w.agent]
       newAutoApproveThreshold = 1000000.0
       newWindowLength = p.windowLength
+      newMaxHeldPerWindow = 1000000
   submitMustFail w.agent do
     archiveCmd fresh
   submitMustFail w.agent do
@@ -289,6 +378,7 @@ testAgentHasNoOtherPath = script do
       owner = w.owner; agent = w.agent; issuer = w.bank; holding = p.holding
       perTxCap = 1000000.0; dailyCap = 1000000.0; allowedCounterparties = [w.agent]
       autoApproveThreshold = 1000000.0; windowLength = p.windowLength; recentSpends = []
+      maxHeldPerWindow = 1000000; recentHeld = []
   -- Even inside RequestTransfer, the agent can't pay itself: it isn't allowlisted.
   request w 10.0 w.agent >>= expectEscalated
   balanceOf w.owner >>= (=== 1000.0)

@@ -13,6 +13,7 @@ for.
 Run against a ledger started by scripts/ledger.sh, after a wallet exists.
 """
 import json
+from ledger_token import auth_headers
 import re
 import sys
 import urllib.error
@@ -32,7 +33,7 @@ ACTION_IFACE = "#governance-action-v1:Governance.Action:GovernableAction"
 def call(base, method, path, body=None, timeout=60):
     data = json.dumps(body).encode() if body is not None else None
     req = urllib.request.Request(base + path, data=data, method=method,
-                                 headers={"Content-Type": "application/json"} if data else {})
+                                 headers={**({"Content-Type": "application/json"} if data else {}), **auth_headers(body, path)})
     with urllib.request.urlopen(req, timeout=timeout) as r:
         return json.loads(r.read() or "null")
 

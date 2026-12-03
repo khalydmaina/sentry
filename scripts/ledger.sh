@@ -11,6 +11,10 @@
 # hosted on sandbox and sidebox and deliberately not on pebblebox, so one
 # topology shows both that the owner exists on more than one independent node
 # and that the counterparty's node still never receives the policy.
+# Every participant requires a JWT (see three-node.conf). The signing secret is
+# generated fresh into .ledger/secret on each run, and scripts/ledger_token.py mints a
+# token for one ledger user from it. Setup runs as participant_admin; the demo
+# users get CanActAs for their own party and nothing more.
 # Ctrl-C stops them; all state is in memory only.
 set -euo pipefail
 
@@ -38,6 +42,13 @@ COUNTERPARTY_GRPC=7865
 GOVERNANCE_GRPC=8865
 
 rm -rf "$RUN" && mkdir -p "$RUN"
+umask 077
+head -c 32 /dev/urandom | base64 | tr -d '\n' > "$RUN/secret"
+umask 022
+export SENTRY_LEDGER_SECRET="$(cat "$RUN/secret")"
+# Participants refuse tokens that live longer than max-token-life (15m), so a
+# fresh admin token is minted for each step rather than one for the whole run.
+admin_token() { python3 "$ROOT/scripts/ledger_token.py" participant_admin; }
 (cd "$ROOT/test" && dpm build > "$RUN/build.out" 2>&1) || { cat "$RUN/build.out"; exit 1; }
 
 cd "$RUN"
@@ -66,6 +77,7 @@ echo "$out" | grep -o "CONNECTED=.*" || { echo "Participants never connected"; e
 upload_one() { # name, json api, dar
   for attempt in $(seq 1 30); do
     status=$(curl -s -o "$RUN/upload-$1.out" -w '%{http_code}' -X POST "$2/v2/packages" \
+      -H "Authorization: Bearer $(admin_token)" \
       -H 'Content-Type: application/octet-stream' --data-binary @"$3")
     [ "$status" = 200 ] && return 0
     grep -q CANNOT_AUTODETECT_SYNCHRONIZER "$RUN/upload-$1.out" || { echo "Upload of $(basename "$3") to $1 failed ($status):"; cat "$RUN/upload-$1.out"; exit 1; }
@@ -91,8 +103,10 @@ upload sidebox "$GOVERNANCE_JSON"
 
 allocate() { # script name, grpc port, label
   echo "Allocating $3 parties..."
+  admin_token > "$RUN/admin.token"
   dpm script --dar "$SCRIPTS_DAR" --script-name "Setup:$1" \
     --ledger-host localhost --ledger-port "$2" --wall-clock-time \
+    --access-token-file "$RUN/admin.token" \
     > "$RUN/setup-$3.out" 2>&1 || { cat "$RUN/setup-$3.out"; exit 1; }
 }
 allocate walletParties "$WALLET_GRPC" wallet
@@ -101,6 +115,20 @@ allocate counterpartyParties "$COUNTERPARTY_GRPC" counterparty
 # of two needs confirmations from parties on different nodes.
 allocate memberAlice "$WALLET_GRPC" member-alice
 allocate memberBob "$GOVERNANCE_GRPC" member-bob
+
+# A read-only user per node for reads that are not on behalf of one party:
+# the privacy matrix asks every node about every party. It can read and
+# cannot submit, so holding its token grants no spending power.
+reader() { # name, json api
+  status=$(curl -s -o "$RUN/reader-$1.out" -w '%{http_code}' -X POST "$2/v2/users" \
+    -H "Authorization: Bearer $(admin_token)" -H 'Content-Type: application/json' \
+    -d '{"user":{"id":"reader","isDeactivated":false,"identityProviderId":""},"rights":[{"kind":{"CanReadAsAnyParty":{"value":{}}}}]}')
+  [ "$status" = 200 ] || { echo "Creating the reader user on $1 failed ($status):"; cat "$RUN/reader-$1.out"; exit 1; }
+}
+echo "Creating the read-only reader user on each node..."
+reader sandbox "$WALLET_JSON"
+reader pebblebox "$COUNTERPARTY_JSON"
+reader sidebox "$GOVERNANCE_JSON"
 
 # Host the owner on a second participant, before it holds any contracts.
 echo "Hosting the owner party on sandbox and sidebox..."
