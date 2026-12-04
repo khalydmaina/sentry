@@ -18,7 +18,7 @@ Run once, after the parties exist. Idempotent: it does nothing if rules already
 exist for this owner.
 """
 import json
-from ledger_token import auth_headers, mint
+from ledger_token import auth_headers, mint, node_of
 import sys
 import urllib.error
 import urllib.request
@@ -34,7 +34,7 @@ CONFIRMATION_TIMEOUT_HOURS = 24
 def call(base, method, path, body=None, timeout=60):
     data = json.dumps(body).encode() if body is not None else None
     req = urllib.request.Request(base + path, data=data, method=method,
-                                 headers={**({"Content-Type": "application/json"} if data else {}), **auth_headers(body, path)})
+                                 headers={**({"Content-Type": "application/json"} if data else {}), **auth_headers(body, path, base)})
     try:
         with urllib.request.urlopen(req, timeout=timeout) as r:
             return json.loads(r.read() or "null")
@@ -52,7 +52,7 @@ def grant_read(base, user, read_party):
             "identityProviderId": ""}
     req = urllib.request.Request(base + f"/v2/users/{user}/rights", data=json.dumps(body).encode(), method="POST",
                                  headers={"Content-Type": "application/json",
-                                          "Authorization": "Bearer " + mint("participant_admin")})
+                                          "Authorization": "Bearer " + mint("participant_admin", node_of(base))})
     try:
         urllib.request.urlopen(req, timeout=60).read()
     except urllib.error.HTTPError as e:

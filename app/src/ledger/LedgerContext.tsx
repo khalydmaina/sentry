@@ -1,6 +1,6 @@
 import { createContext, useCallback, useContext, useEffect, useRef, useState, type ReactNode } from 'react'
 import { HOSTED, ledgerEnd, LedgerError, NODES, userParty, type Node } from './api'
-import { loadParties, loadView, ROLES, walletPolicy, type Parties, type Policy, type Role, type View } from './sentry'
+import { decodeView, loadParties, loadView, ROLES, walletPolicy, type Parties, type Policy, type Role, type View } from './sentry'
 import { useWallet } from './WalletContext'
 import { decodeGovernance, MEMBERS, type GovernanceView, type Member } from './governance'
 
@@ -46,7 +46,7 @@ export function LedgerProvider({ children }: { children: ReactNode }) {
   const [agent, setAgent] = useState<View | null>(null)
   const [governance, setGovernance] = useState<GovernanceView | null>(null)
   const [members, setMembers] = useState<Member[]>([])
-  const seen = useRef<number | null>(null)
+  const seen = useRef<string | null>(null)
   const connectedRef = useRef<string | null>(null)
   const ownerRef = useRef<string | null>(null)
   const membersRef = useRef<Member[]>([])
@@ -64,6 +64,10 @@ export function LedgerProvider({ children }: { children: ReactNode }) {
       setOffsets(Object.fromEntries(ends) as Record<Node, number | null>)
       const end = ends.find(([n]) => n === 'wallet')?.[1]
       if (end === null || end === undefined) throw new LedgerError(0, 'LEDGER_UNREACHABLE', 'The wallet node did not answer.')
+      // The agent lives on its own node, which keeps its own offsets and can
+      // commit a beat after the wallet node, so both ends decide a refresh.
+      const agentEnd = ends.find(([n]) => n === 'agent')?.[1] ?? null
+      const key = `${end}/${agentEnd}`
       let p = partiesRef.current
       if (!p) {
         try {
@@ -79,10 +83,13 @@ export function LedgerProvider({ children }: { children: ReactNode }) {
         }
       }
       const actingAs = connectedRef.current ?? p.owner
-      if (force || seen.current !== end || actingAs !== ownerRef.current) {
+      if (force || seen.current !== key || actingAs !== ownerRef.current) {
         ownerRef.current = actingAs
-        const [o, a] = await Promise.all([loadView(actingAs, end), loadView(p.agent, end)])
-        seen.current = end
+        const [o, a] = await Promise.all([
+          loadView(actingAs, end),
+          agentEnd === null ? Promise.resolve(decodeView([])) : loadView(p.agent, agentEnd, 'agent'),
+        ])
+        seen.current = key
         setOffset(end)
         setOwner(o)
         setAgent(a)

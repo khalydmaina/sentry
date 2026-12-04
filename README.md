@@ -11,7 +11,13 @@ Pitch deck: [docs/pitch/sentry-pitch.pdf](docs/pitch/sentry-pitch.pdf) (10 slide
 
 ## Test it yourself
 
-You need Linux or WSL2 (CI runs Ubuntu 24.04; macOS is untested), git, JDK 17+,
+**In the browser, nothing to install.** [Open in Codespaces](https://codespaces.new/khalydmaina/sentry?quickstart=1)
+starts all four participants and the desk on your own GitHub Codespaces
+allowance. The desk opens in a preview tab and connects once the ledger is up
+(about five minutes); [DEMO.md](DEMO.md) walks through it, and `./scripts/ci.sh`
+runs there too.
+
+**On your own machine.** You need Linux or WSL2 (CI runs Ubuntu 24.04; macOS is untested), git, JDK 17+,
 Python 3, Node 20.19+, about 4 GB of free memory and 5 GB of disk.
 
 **1. Install the Daml SDK, version 3.5.8.** Pass the version: without it the
@@ -38,7 +44,7 @@ git clone https://github.com/khalydmaina/sentry && cd sentry
 ./scripts/ci.sh
 ```
 
-It runs the Daml tests, starts three Canton participants, creates a wallet,
+It runs the Daml tests, starts four Canton participants, creates a wallet,
 sends the agent's four requests and the six forbidden commands, checks which
 node holds the policy, runs a governed release and takes a host offline. Each
 check prints `PASS` or `FAIL`, and it ends with `Every claim held.` Expect
@@ -55,7 +61,7 @@ every push.
 
 ```sh
 python3 scripts/hosting-check.py            # terminal 2: creates a wallet, prints who holds the policy
-export SENTRY_AGENT_TOKEN=$(python3 scripts/ledger_token.py agent)   # the agent's credential, valid 10 minutes
+export SENTRY_AGENT_TOKEN=$(python3 scripts/ledger_token.py agent agentbox)   # the agent's credential on its own node, valid 10 minutes
 node agent/sentry-agent.mjs request --amount 40 --to merchant
 node agent/sentry-agent.mjs probe           # 6 of 6 refused, balance unchanged
 cd app && npm install && npm run dev        # the desk, at http://localhost:5173
@@ -87,12 +93,16 @@ test/daml/Setup.daml            Party allocation per participant, and demoSetup 
 app/                            React frontend over the JSON Ledger API
 agent/sentry-agent.mjs          The agent as a program, outside the browser
 governance/                     Clearing a held request under shared control
-scripts/three-node.conf         The two extra Canton participants
+scripts/network.conf            The four Canton participants, each with its own token secret
 scripts/host-owner.sc           Hosts the owner party on two of them
 scripts/governance-setup.py     Two members, threshold two
 scripts/governance-demo.py      A release that needs both signatures
 scripts/outage-demo.py          What losing a host does
-scripts/ledger.sh               All three participants, package upload, demo parties
+scripts/ledger.sh               All four participants, package upload, demo parties
+scripts/ledger_token.py         Mints a 10-minute token for one ledger user on one node
+scripts/agent-node-check.py     Takes over the agent's node and tries to act as the owner
+scripts/demo.sh                 Ledger and desk together, as the Codespace runs them
+.devcontainer/                  The Codespace: SDK install and start-up
 scripts/mutants.sh              Breaks the policy rules on purpose, checks the tests notice
 scripts/ci.sh                   Every claim in this README, checked against a live ledger
 .github/workflows/ci.yml        Runs ci.sh and the mutants on a clean GitHub runner
@@ -110,31 +120,36 @@ scripts/ci.sh                   Every claim in this README, checked against a li
 ## Run the demo
 
 ```sh
-./scripts/ledger.sh             # terminal 1: three participants, JSON APIs on 6864, 7864 and 8864
+./scripts/ledger.sh             # terminal 1: four participants, JSON APIs on 6864, 7864, 8864 and 9864
 cd app && npm install && npm run dev   # terminal 2: http://localhost:5173
 ```
 
-The ledger script builds the Daml, starts **three Canton participants on one synchronizer**, uploads the Sentry packages to all three, and allocates each party on the node that hosts it:
+The ledger script builds the Daml, starts **four Canton participants on one synchronizer**, uploads the Sentry packages to all four, and allocates each party on the node that hosts it:
 
 | Participant | JSON API | Parties |
 | --- | --- | --- |
-| `sandbox` | 6864 | owner, agent, founder |
+| `sandbox` | 6864 | owner, founder, Alice |
 | `pebblebox` | 7864 | bank, merchant, stranger, outsider |
-| `sidebox` | 8864 | a second host for the owner, nobody's counterparty |
+| `sidebox` | 8864 | a second host for the owner, Bob, nobody's counterparty |
+| `agentbox` | 9864 | the agent, and nothing else |
 
 The owner party is hosted on `sandbox` and `sidebox`, and deliberately not on
-`pebblebox`. That is what lets one topology show two things at once:
+`pebblebox` or `agentbox`. That is what lets one topology show two things at once:
 
 ```
-owner, asked of sandbox   (hosts owner): ['WalletHolding', 'WalletPolicy']
-owner, asked of sidebox   (hosts owner): ['WalletHolding', 'WalletPolicy']
+owner, asked of sandbox   (hosts owner): ['GovernanceRules', 'WalletHolding', 'WalletPolicy']
+owner, asked of sidebox   (hosts owner): ['GovernanceRules', 'WalletHolding', 'WalletPolicy']
 owner, asked of pebblebox (does not)   : ['WalletHolding']
+owner, asked of agentbox  (via agent)   : ['WalletHolding', 'WalletPolicy']
+agent, asked of agentbox               : ['WalletHolding', 'WalletPolicy']
 bank,  asked of pebblebox              : ['WalletHolding']
 ```
 
 The owner exists on two separate participants, and the counterparty's node
 still never receives the policy, even when asked about the owner directly. It
-holds the holding because the bank signed it, and nothing else.
+holds the holding because the bank signed it, and nothing else. The agent's
+node holds the two contracts the agent observes and nothing more: the owner's
+governance rules never reach it.
 Reproduce with `python3 scripts/hosting-check.py` against a fresh ledger.
 
 ### Losing a host
@@ -187,7 +202,7 @@ build installs a stand-in wallet that speaks the SDK protocol and forwards to
 the sandbox as `founder` (`?wallet=mock-injected` for the older shape). It
 proves the plumbing, not signing: it holds no key.
 
-Separate nodes are the point. The privacy page asks each participant what it holds, so "the bank cannot see the policy" is a fact about a separate node rather than a filter applied to one node's answer. The desk then walks through creating the wallet: the bank mints the holding on its own node and the owner signs the policy on theirs. Ctrl-C the script to throw all three ledgers away.
+Separate nodes are the point. The privacy page asks each participant what it holds, so "the bank cannot see the policy" is a fact about a separate node rather than a filter applied to one node's answer. The desk then walks through creating the wallet: the bank mints the holding on its own node and the owner signs the policy on theirs. Ctrl-C the script to throw all four ledgers away.
 
 The first transaction across participants takes noticeably longer than the rest while the nodes exchange topology. Later ones settle in well under a second.
 
@@ -275,9 +290,10 @@ Manager at Apache-2.0, with the licence alongside them.
 
 | Node | Hosts | Operator on this LocalNet | Operator in a real deployment |
 | --- | --- | --- | --- |
-| `sandbox` | owner, agent, founder, Alice | the author | the owner's firm, or its wallet provider |
+| `sandbox` | owner, founder, Alice | the author | the owner's firm, or its wallet provider |
 | `sidebox` | owner (second host), Bob | the author | a separate organisation: a custodian, auditor or co-signer running its own validator |
 | `pebblebox` | bank, merchant, stranger, outsider | the author | the counterparties, on their own validators |
+| `agentbox` | agent | the author | whoever runs the agent: the owner's AI vendor, or the owner's own infrastructure |
 
 Two thresholds are in play:
 
@@ -288,7 +304,7 @@ Two thresholds are in play:
   needs Alice, confirming through `sandbox`, and Bob, confirming through
   `sidebox` (`scripts/governance-demo.py`).
 
-**None of these operators is independent here.** One person runs all three
+**None of these operators is independent here.** One person runs all four
 nodes on one machine, so this LocalNet shows the mechanism and not the
 independence. What the mechanism gives a real deployment is this: with
 `sandbox` and `sidebox` run by different organisations, neither can release a
@@ -311,7 +327,7 @@ node agent/sentry-agent.mjs probe
 The participants require a token, and the agent's is the only one it gets:
 
 ```sh
-export SENTRY_AGENT_TOKEN=$(python3 scripts/ledger_token.py agent)
+export SENTRY_AGENT_TOKEN=$(python3 scripts/ledger_token.py agent agentbox)
 ```
 
 `request` prints what the ledger decided, not what the script decided:
@@ -351,14 +367,23 @@ December 2026 the sandbox ran without auth, and an agent that wrote the
 owner's party into `actAs` could move the whole holding with no contract
 consulted. That is the bypass these two lines now check for.
 
+A token is one layer; the node is the other. The agent is hosted on
+`agentbox`, its own participant, which does not host the owner at all. So even
+whoever controls that node completely, its admin token included, cannot submit
+for the owner: they can grant the agent user `CanActAs(owner)` there, and the
+submission is still refused, because `agentbox` holds no confirmation rights
+for the owner party. `scripts/agent-node-check.py` does exactly that, and also
+checks that a token signed for `agentbox` is refused by `sandbox`.
+
 Configure with `SENTRY_WALLET_API`, `SENTRY_COUNTERPARTY_API`,
 `SENTRY_AGENT_USER` and `SENTRY_AGENT_TOKEN`.
 
 ### Tokens, locally
 
-`scripts/ledger.sh` writes a fresh signing secret to `.ledger/secret` on every
-run, and `scripts/ledger_token.py <user>` mints a 10-minute HS256 token for one
-ledger user from it. Setup runs as `participant_admin`. Each demo user gets
+`scripts/ledger.sh` writes a fresh signing secret for each node to
+`.ledger/secret-<node>` on every run, and `scripts/ledger_token.py <user> <node>`
+mints a 10-minute HS256 token for one ledger user on one node; a token signed
+for one node is refused by every other. Setup runs as `participant_admin`. Each demo user gets
 `CanActAs` for its own party; the governance members also get `CanReadAs` for
 the owner, which is how they read the rules they vote under; a `reader` user
 with `CanReadAsAnyParty` and no submission rights answers the privacy matrix.
@@ -421,15 +446,17 @@ Canton refuses a changed package with a name and version it has already seen (`K
 A claim that holds on the author's laptop is a weaker claim.
 [`.github/workflows/ci.yml`](.github/workflows/ci.yml) runs
 [`scripts/ci.sh`](scripts/ci.sh) on a clean GitHub runner: it installs the SDK,
-boots the three participants, and fails if any answer differs from what this
+boots the four participants, and fails if any answer differs from what this
 README says.
 
 ```
-PASS  35 scripts pass, 0 fail
+PASS  36 scripts pass, 0 fail
 PASS  sandbox (hosts the owner) holds the policy
 PASS  sidebox (second host) holds the policy
 PASS  pebblebox never received the policy, even asked as the owner
 PASS  the bank sees its holding and not the policy
+PASS  agentbox holds only what the agent is party to, not the owner's governance rules
+PASS  agentbox holds the policy for the agent, its observer
 PASS  40 to merchant executes
 PASS  120 to merchant is held
 PASS  10 to stranger is held
@@ -437,6 +464,7 @@ PASS  5000 to merchant is rejected
 PASS  4 of 4 contract bypasses refused with DAML_AUTHORIZATION_ERROR
 PASS  submitting as the owner and self-granting rights refused with PERMISSION_DENIED
 PASS  balance 960.00 before and after
+PASS  admin on agentbox cannot submit as the owner, and its tokens fail on sandbox
 PASS  refused at 1 of 2
 PASS  settled at 2 of 2
 PASS  owner could spend throughout
@@ -454,10 +482,9 @@ A second job runs the mutants. The same script runs locally with
 - `dailyCap` bounds the total spent in a window, not the number of spends, so many tiny spends grow `recentSpends`.
 - The asset model is self-contained, not wired to Canton Coin or a token standard.
 - The outsider and stranger share the counterparty node with the bank and the merchant, so their empty views are the ledger API's per-party filter. The claim demonstrated across nodes is the bank's and the merchant's: the participant hosting them never receives the policy.
-- All three participants run in-memory, so everything is thrown away when the ledger stops.
+- All four participants run in-memory, so everything is thrown away when the ledger stops.
 - A wallet-connected owner onboards with their own party, but the issuer mints on request with no checks, which is a demo faucet rather than a funding model.
 - The participants' tokens are HS256 from a per-run shared secret, fine for a local demo and CI and nothing else.
-- The owner and the agent are hosted on the same participant. Auth keeps the agent's token from acting as the owner there; hosting the agent on its own participant would mean the agent's node cannot submit for the owner at all, whatever token it holds.
 - No real wallet extension has signed against Sentry yet; the wallet path is exercised with the stand-in described under Connecting a wallet.
 
 ## License

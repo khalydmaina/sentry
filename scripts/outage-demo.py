@@ -39,7 +39,7 @@ WALLET, COUNTERPARTY = "http://localhost:6864", "http://localhost:7864"
 def call(base, method, path, body=None, timeout=45):
     data = json.dumps(body).encode() if body is not None else None
     req = urllib.request.Request(base + path, data=data, method=method,
-                                 headers={**({"Content-Type": "application/json"} if data else {}), **auth_headers(body, path)})
+                                 headers={**({"Content-Type": "application/json"} if data else {}), **auth_headers(body, path, base)})
     with urllib.request.urlopen(req, timeout=timeout) as r:
         return json.loads(r.read() or "null")
 

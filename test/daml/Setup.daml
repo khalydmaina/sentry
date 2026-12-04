@@ -39,8 +39,16 @@ createDemoUsers roles = forA_ roles \(name, party) -> do
 -- not the demo owner.
 walletParties : Script ()
 walletParties = do
-  [owner, agent, founder] <- mapA allocateParty ["Owner", "Agent", "Founder"]
-  createDemoUsers [("owner", owner), ("agent", agent), ("founder", founder)]
+  [owner, founder] <- mapA allocateParty ["Owner", "Founder"]
+  createDemoUsers [("owner", owner), ("founder", founder)]
+
+-- | The agent, alone on its own node. Run against agentbox only. The owner is
+-- not hosted there, so whatever the agent's node is made to do, it cannot
+-- submit for the owner.
+agentParty : Script ()
+agentParty = do
+  agent <- allocateParty "Agent"
+  createDemoUsers [("agent", agent)]
 
 -- | Parties hosted by the counterparty node: the issuer, the counterparties and
 -- a party with no role at all. Run against that participant only.

@@ -12,12 +12,12 @@ export function Privacy() {
     <div className="page shell">
       <div className="page-head">
         <div>
-          <Micro>Privacy · queried live · three participant nodes</Micro>
+          <Micro>Privacy · queried live · four participant nodes</Micro>
           <h1 className="h1">Who sees what, asked of each node.</h1>
         </div>
         <p className="section-note">
-          Three Canton participants on one synchronizer, settling the same transactions. The owner is hosted by two of them; the bank, the merchant and the rest are
-          hosted by the third, which does not host the owner. Each column is an active-contracts query put to one node, as one party it hosts.
+          Four Canton participants on one synchronizer, settling the same transactions. The owner is hosted by two of them; the bank, the merchant and the rest by a
+          third; the agent alone by the fourth. Neither of the last two hosts the owner. Each column is an active-contracts query put to one node, as one party it hosts.
         </p>
       </div>
       <LedgerGate>
@@ -79,7 +79,7 @@ function PrivacyBody() {
   if (!parties || !views || !ends) {
     return (
       <div className="panel panel-body" style={{ display: 'flex', gap: 12, alignItems: 'center' }}>
-        <span className="blink" aria-hidden /> <span className="data body-2">Querying three participant nodes</span>
+        <span className="blink" aria-hidden /> <span className="data body-2">Querying four participant nodes</span>
       </div>
     )
   }
@@ -92,7 +92,7 @@ function PrivacyBody() {
       <Banner kind={policySeenOffWallet ? 'reject' : 'allow'} title={policySeenOffWallet ? 'The policy reached a counterparty node.' : 'The policy never reaches a counterparty node.'}>
         {policySeenOffWallet
           ? 'A counterparty node is holding the WalletPolicy. That should not happen and is worth investigating.'
-          : 'The owner is hosted by two participants and both answer for it with the policy. The third hosts the bank that issued the funds and the merchant that was paid, and never receives the policy at all: not filtered out of its answer, never delivered to it.'}
+          : 'The owner is hosted by two participants and both answer for it with the policy. The third hosts the bank that issued the funds and the merchant that was paid, and never receives the policy at all: not filtered out of its answer, never delivered to it. The fourth hosts only the agent, which holds the policy as its observer and cannot act for the owner.'}
       </Banner>
 
       <div className="scroll-x">

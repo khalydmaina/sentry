@@ -1,4 +1,4 @@
-import { HOSTED, NODES, NODE_NAME, NODE_PORT } from '../ledger/api'
+import { HOSTED, NODES, NODE_NAME, NODE_PORT, CODESPACE } from '../ledger/api'
 import { useLedger } from '../ledger/LedgerContext'
 import { useWallet } from '../ledger/WalletContext'
 import type { Route } from '../App'
@@ -42,7 +42,13 @@ export function TopBar({ route }: { route: Route }) {
             </span>
           )}
           {status === 'offline' &&
-            (HOSTED ? <span className="chip quiet">Ledger runs locally</span> : <span className="chip refused">Ledger offline</span>)}
+            (HOSTED ? (
+              <span className="chip quiet">Ledger runs in a Codespace</span>
+            ) : CODESPACE ? (
+              <span className="chip quiet">Ledger starting</span>
+            ) : (
+              <span className="chip refused">Ledger offline</span>
+            ))}
           {status === 'no-parties' && <span className="chip held">No demo parties</span>}
           {/* Hosted, there is no ledger to sign against, so no wallet either. */}
           {!HOSTED && <WalletChip />}

@@ -21,6 +21,7 @@ import urllib.request
 import uuid
 
 WALLET = "http://localhost:6864"
+AGENT = "http://localhost:9864"
 COUNTERPARTY = "http://localhost:7864"
 GOVERNANCE = "http://localhost:8864"
 
@@ -33,7 +34,7 @@ ACTION_IFACE = "#governance-action-v1:Governance.Action:GovernableAction"
 def call(base, method, path, body=None, timeout=60):
     data = json.dumps(body).encode() if body is not None else None
     req = urllib.request.Request(base + path, data=data, method=method,
-                                 headers={**({"Content-Type": "application/json"} if data else {}), **auth_headers(body, path)})
+                                 headers={**({"Content-Type": "application/json"} if data else {}), **auth_headers(body, path, base)})
     with urllib.request.urlopen(req, timeout=timeout) as r:
         return json.loads(r.read() or "null")
 
@@ -81,7 +82,7 @@ def contracts(base, p, suffix, read_as=None):
 
 def main():
     owner = party(WALLET, "owner")
-    agent = party(WALLET, "agent")
+    agent = party(AGENT, "agent")
     alice = party(WALLET, "alice")
     bob = party(GOVERNANCE, "bob")
     merchant = party(COUNTERPARTY, "merchant")
@@ -100,7 +101,7 @@ def main():
     policy_cid = policies[0]["contractId"]
 
     # The agent asks for more than the policy auto-approves, so it is held.
-    tx = submit(WALLET, "agent", agent, {"ExerciseCommand": {
+    tx = submit(AGENT, "agent", agent, {"ExerciseCommand": {
         "templateId": POLICY, "contractId": policy_cid, "choice": "RequestTransfer",
         "choiceArgument": {"amount": "120.0000000000", "counterparty": merchant, "memo": "supplier invoice"}}})
     held = [e["CreatedEvent"]["contractId"] for e in tx["events"]

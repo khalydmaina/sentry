@@ -30,7 +30,7 @@ bad=$(grep -ciE ": (failed|error)|Aborted" "$OUT/test.out" || true)
 grep ": ok," "$OUT/test.out" | sed 's/^daml\//    /; s/: ok,.*//'
 [ "$ok" -gt 0 ] && [ "$bad" -eq 0 ] && pass "$ok scripts pass, 0 fail" || { fail "$ok pass, $bad fail"; cat "$OUT/test.out"; }
 
-section "Ledger: three Canton participants on one synchronizer"
+section "Ledger: four Canton participants on one synchronizer"
 "$ROOT/scripts/ledger.sh" > "$OUT/ledger.out" 2>&1 &
 LEDGER=$!
 stop() {
@@ -39,7 +39,7 @@ stop() {
   # a java process outside that tree, which Ctrl-C only reaches because it
   # signals the whole terminal. Stop it by its own command line.
   pkill -f "dpm sandbox" 2>/dev/null
-  pkill -f "canton-open-source.*three-node.conf" 2>/dev/null
+  pkill -f "canton-open-source.*network.conf" 2>/dev/null
   wait 2>/dev/null
 }
 trap stop EXIT
@@ -61,12 +61,15 @@ has "owner, asked of sandbox" && pass "sandbox (hosts the owner) holds the polic
 has "owner, asked of sidebox" && pass "sidebox (second host) holds the policy" || fail "sidebox is missing the policy"
 has "owner, asked of pebblebox" && fail "pebblebox received the policy" || pass "pebblebox never received the policy, even asked as the owner"
 has "bank," && fail "the bank can see the policy" || pass "the bank sees its holding and not the policy"
+grep -F "owner, asked of agentbox" "$OUT/privacy.out" | grep -q "'GovernanceRules'" \
+  && fail "agentbox received the owner's governance rules" || pass "agentbox holds only what the agent is party to, not the owner's governance rules"
+has "agent, asked of agentbox" && pass "agentbox holds the policy for the agent, its observer" || fail "the agent's node is missing the policy"
 
 section "Agent: four requests, decided by the ledger"
-# The agent gets its own token and nothing else: CanActAs(agent) on the wallet
-# node. It never sees the signing secret or an admin token.
-AGENT_TOKEN=$(python3 "$ROOT/scripts/ledger_token.py" agent)
-agent() { SENTRY_AGENT_TOKEN="$AGENT_TOKEN" node "$ROOT/agent/sentry-agent.mjs" "$@"; }
+# The agent gets its own token and nothing else: CanActAs(agent) on agentbox,
+# its own node. It never sees a signing secret or an admin token. Tokens last
+# ten minutes, so each call gets a fresh one.
+agent() { SENTRY_AGENT_TOKEN="$(python3 "$ROOT/scripts/ledger_token.py" agent agentbox)" node "$ROOT/agent/sentry-agent.mjs" "$@"; }
 # The agent cannot look up other users, so a party that is not on its
 # allowlist is passed by full id. CI resolves it as the operator.
 STRANGER=$(python3 - "$ROOT" <<'PY'
@@ -74,7 +77,7 @@ import json, sys, urllib.request
 sys.path.insert(0, sys.argv[1] + "/scripts")
 from ledger_token import mint
 r = urllib.request.Request("http://localhost:7864/v2/users/stranger",
-    headers={"Authorization": "Bearer " + mint("participant_admin")})
+    headers={"Authorization": "Bearer " + mint("participant_admin", "pebblebox")})
 print(json.load(urllib.request.urlopen(r))["user"]["primaryParty"])
 PY
 )
@@ -97,6 +100,10 @@ denied=$(grep -c "PERMISSION_DENIED" "$OUT/probe.out" || true)
 [ "$probe" -eq 0 ] && [ "$denied" -eq 2 ] && pass "submitting as the owner and self-granting rights refused with PERMISSION_DENIED" || fail "probe exit $probe, $denied permission denials"
 grep -q "Balance before: 960.00" "$OUT/probe.out" && grep -q "Balance after:  960.00" "$OUT/probe.out" \
   && pass "balance 960.00 before and after" || fail "balance moved during the probe"
+
+section "Agent node: taken over completely, it still cannot act as the owner"
+python3 "$ROOT/scripts/agent-node-check.py" | tee "$OUT/agent-node.out"
+[ "${PIPESTATUS[0]}" -eq 0 ] && pass "admin on agentbox cannot submit as the owner, and its tokens fail on sandbox" || fail "the owner was reachable from the agent's node"
 
 section "Shared control: a held request needs both governance members"
 python3 "$ROOT/scripts/governance-demo.py" | tee "$OUT/governance.out"

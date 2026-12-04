@@ -1,6 +1,6 @@
 # Checks the project's claims on a machine that is not the author's.
 #
-# `claims` boots three Canton participants on a clean runner and runs
+# `claims` boots four Canton participants on a clean runner and runs
 # scripts/ci.sh: the Daml suite, four agent requests, the probe, the privacy
 # check across nodes, shared control and a host outage. `mutants` breaks the
 # policy rules one at a time and fails if the suite does not notice.
@@ -21,7 +21,7 @@ env:
 
 jobs:
   claims:
-    name: Every claim, on a live three-node ledger
+    name: Every claim, on a live four-node ledger
     runs-on: ubuntu-latest
     timeout-minutes: 45
     steps:

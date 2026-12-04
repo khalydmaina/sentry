@@ -1,0 +1,24 @@
+{
+  // Opens Sentry's whole network in a browser: four Canton participants and
+  // the desk, with nothing installed on the visitor's machine. The visitor's
+  // own Codespaces allowance pays for it, not the repository.
+  "name": "Sentry: four Canton participants and the desk",
+  "image": "mcr.microsoft.com/devcontainers/base:ubuntu-24.04",
+  "features": {
+    "ghcr.io/devcontainers/features/java:1": { "version": "21", "jdkDistro": "tem" },
+    "ghcr.io/devcontainers/features/node:1": { "version": "22" },
+    "ghcr.io/devcontainers/features/python:1": { "version": "os-provided", "installTools": false }
+  },
+  // The ledger idles at about 2 GB across four participants.
+  "hostRequirements": { "cpus": 2, "memory": "8gb" },
+  "postCreateCommand": "bash .devcontainer/setup.sh",
+  "postStartCommand": "bash .devcontainer/start.sh",
+  "forwardPorts": [5173],
+  "portsAttributes": {
+    "5173": { "label": "Sentry desk", "onAutoForward": "openPreview" }
+  },
+  "otherPortsAttributes": { "onAutoForward": "silent" },
+  "customizations": {
+    "codespaces": { "openFiles": ["DEMO.md"] }
+  }
+}
