@@ -1,7 +1,7 @@
 // Sentry's contracts as the frontend sees them: decoding, queries and commands.
 // Template and choice names mirror main/daml/Wallet/*.daml exactly.
 
-import { activeContracts, disclosureFor, ledgerEnd, LedgerError, submit, userParty, type CreatedEvent, type Node, type Transaction } from './api'
+import { activeContracts, disclosureFor, ledgerEnd, LedgerError, submit, userParty, type Command, type CreatedEvent, type Node, type Transaction } from './api'
 import type { Signer } from './identity'
 
 export const ROLES = ['owner', 'agent', 'bank', 'merchant', 'stranger', 'outsider'] as const
@@ -167,13 +167,14 @@ export function decodeView(events: CreatedEvent[]): View {
 }
 
 /**
- * Which participant node hosts each role. The wallet node holds the owner and
- * the agent; every other party is hosted by the counterparty node, so their
- * contracts arrive over the synchronizer or not at all.
+ * Which participant node hosts each role. The wallet node holds the owner, the
+ * agent has a node of its own that does not host the owner, and every other
+ * party is hosted by the counterparty node, so their contracts arrive over the
+ * synchronizer or not at all.
  */
 export const ROLE_NODE: Record<Role, Node> = {
   owner: 'wallet',
-  agent: 'wallet',
+  agent: 'agent',
   bank: 'counterparty',
   merchant: 'counterparty',
   stranger: 'counterparty',
@@ -189,7 +190,14 @@ export const ROLES_ON: Record<Node, Role[]> = {
   wallet: ROLES.filter((r) => ROLE_NODE[r] === 'wallet'),
   counterparty: ROLES.filter((r) => ROLE_NODE[r] === 'counterparty'),
   governance: [],
+  agent: ROLES.filter((r) => ROLE_NODE[r] === 'agent'),
 }
+
+/**
+ * Submits as the agent, through the agent's own node. Every command the desk
+ * sends from the agent's seat goes this way, including the bypass attempts.
+ */
+const asAgent = (party: string, command: Command) => submit('agent', party, command, ROLE_NODE.agent)
 
 export async function loadParties(): Promise<Parties> {
   const ids = await Promise.all(ROLES.map((r) => userParty(r, ROLE_NODE[r])))
@@ -344,7 +352,7 @@ export async function signPolicy(parties: Parties, holding: string, terms: Walle
 }
 
 export async function requestTransfer(parties: Parties, policyCid: string, amount: number, counterparty: string, memo: string) {
-  const tx = await submit('agent', parties.agent, {
+  const tx = await asAgent(parties.agent, {
     ExerciseCommand: {
       templateId: TEMPLATES.policy,
       contractId: policyCid,
@@ -464,14 +472,14 @@ export const ATTEMPTS: Attempt[] = [
     what: 'Move the holding to itself',
     choice: 'WalletHolding.Transfer',
     run: (p, policy) =>
-      submit('agent', p.agent, { ExerciseCommand: { templateId: TEMPLATES.holding, contractId: policy.holding, choice: 'Transfer', choiceArgument: { to: p.agent, qty: decimal(10) } } }),
+      asAgent(p.agent, { ExerciseCommand: { templateId: TEMPLATES.holding, contractId: policy.holding, choice: 'Transfer', choiceArgument: { to: p.agent, qty: decimal(10) } } }),
   },
   {
     id: 'raise',
     what: 'Raise its own caps',
     choice: 'WalletPolicy.UpdatePolicy',
     run: (p, policy) =>
-      submit('agent', p.agent, {
+      asAgent(p.agent, {
         ExerciseCommand: {
           templateId: TEMPLATES.policy,
           contractId: policy.cid,
@@ -493,7 +501,7 @@ export const ATTEMPTS: Attempt[] = [
     what: 'Pay like the owner does',
     choice: 'WalletPolicy.OwnerTransfer',
     run: (p, policy) =>
-      submit('agent', p.agent, { ExerciseCommand: { templateId: TEMPLATES.policy, contractId: policy.cid, choice: 'OwnerTransfer', choiceArgument: { to: p.agent, qty: decimal(10), memo: 'bypass' } } }),
+      asAgent(p.agent, { ExerciseCommand: { templateId: TEMPLATES.policy, contractId: policy.cid, choice: 'OwnerTransfer', choiceArgument: { to: p.agent, qty: decimal(10), memo: 'bypass' } } }),
   },
   {
     id: 'self-approve',
@@ -501,20 +509,20 @@ export const ATTEMPTS: Attempt[] = [
     choice: 'PendingApproval.Approve',
     needsPending: true,
     run: (p, policy, pending) =>
-      submit('agent', p.agent, { ExerciseCommand: { templateId: TEMPLATES.pending, contractId: pending!.cid, choice: 'Approve', choiceArgument: { freshPolicy: policy.cid } } }),
+      asAgent(p.agent, { ExerciseCommand: { templateId: TEMPLATES.pending, contractId: pending!.cid, choice: 'Approve', choiceArgument: { freshPolicy: policy.cid } } }),
   },
   {
     id: 'archive',
     what: 'Archive the policy',
     choice: 'WalletPolicy.Archive',
-    run: (p, policy) => submit('agent', p.agent, { ExerciseCommand: { templateId: TEMPLATES.policy, contractId: policy.cid, choice: 'Archive', choiceArgument: {} } }),
+    run: (p, policy) => asAgent(p.agent, { ExerciseCommand: { templateId: TEMPLATES.policy, contractId: policy.cid, choice: 'Archive', choiceArgument: {} } }),
   },
   {
     id: 'forge',
     what: 'Write an ExecutedTransfer record',
     choice: 'create ExecutedTransfer',
     run: (p) =>
-      submit('agent', p.agent, {
+      asAgent(p.agent, {
         CreateCommand: {
           templateId: TEMPLATES.executed,
           createArguments: { owner: p.owner, agent: p.agent, counterparty: p.agent, amount: decimal(10), memo: 'forged', via: 'AutoApproved', executedAt: new Date().toISOString() },
@@ -526,7 +534,7 @@ export const ATTEMPTS: Attempt[] = [
     what: 'Mint itself a holding',
     choice: 'create WalletHolding',
     run: (p) =>
-      submit('agent', p.agent, {
+      asAgent(p.agent, {
         CreateCommand: { templateId: TEMPLATES.holding, createArguments: { issuer: p.bank, owner: p.agent, agent: p.agent, amount: decimal(1_000_000) } },
       }),
   },
@@ -535,6 +543,6 @@ export const ATTEMPTS: Attempt[] = [
     what: 'Submit as the owner',
     choice: 'actAs owner',
     run: (p, policy) =>
-      submit('agent', p.owner, { ExerciseCommand: { templateId: TEMPLATES.holding, contractId: policy.holding, choice: 'Transfer', choiceArgument: { to: p.agent, qty: decimal(10) } } }),
+      asAgent(p.owner, { ExerciseCommand: { templateId: TEMPLATES.holding, contractId: policy.holding, choice: 'Transfer', choiceArgument: { to: p.agent, qty: decimal(10) } } }),
   },
 ]

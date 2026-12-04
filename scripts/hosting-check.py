@@ -1,13 +1,13 @@
 import json, urllib.request, uuid
 from ledger_token import auth_headers
-W, C = "http://localhost:6864", "http://localhost:7864"
+W, C, A = "http://localhost:6864", "http://localhost:7864", "http://localhost:9864"
 def call(base, m, p, b=None):
     d = json.dumps(b).encode() if b is not None else None
-    r = urllib.request.Request(base+p, data=d, method=m, headers={**({"Content-Type":"application/json"} if d else {}), **auth_headers(b, p)})
+    r = urllib.request.Request(base+p, data=d, method=m, headers={**({"Content-Type":"application/json"} if d else {}), **auth_headers(b, p, base)})
     try: return json.loads(urllib.request.urlopen(r, timeout=30).read() or "null")
     except urllib.error.HTTPError as e: raise SystemExit(f"{m} {base}{p} -> {e.code}\n{e.read().decode()[:300]}")
 party = lambda b,u: call(b,"GET",f"/v2/users/{u}")["user"]["primaryParty"]
-owner, agent = party(W,"owner"), party(W,"agent")
+owner, agent = party(W,"owner"), party(A,"agent")
 bank, merchant = party(C,"bank"), party(C,"merchant")
 
 def submit(base, user, p, cmd):
@@ -39,5 +39,11 @@ print()
 print("owner, asked of sandbox   (hosts owner):", acs(W, owner))
 print("owner, asked of sidebox   (hosts owner):", acs("http://localhost:8864", owner))
 print("owner, asked of pebblebox (does not)   :", acs(C, owner))
+# agentbox does not host the owner, but it hosts the agent, an observer on the
+# holding and the policy, so it stores those two and only those two: the
+# owner's governance rules, which the agent is not party to, never reach it.
+# That agentbox cannot submit for the owner is agent-node-check.py's job.
+print("owner, asked of agentbox  (via agent)   :", acs(A, owner))
+print("agent, asked of agentbox               :", acs(A, agent))
 print("bank,  asked of pebblebox              :", acs(C, bank))
 print("merchant, asked of pebblebox           :", acs(C, merchant))

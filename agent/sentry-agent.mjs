@@ -15,16 +15,15 @@
 //   node agent/sentry-agent.mjs probe
 //
 // Environment:
-//   SENTRY_WALLET_API        wallet participant JSON API   (default http://localhost:6864)
-//   SENTRY_COUNTERPARTY_API  counterparty participant API  (default http://localhost:7864)
+//   SENTRY_WALLET_API        the agent's own participant   (default http://localhost:9864, agentbox)
 //   SENTRY_AGENT_USER        the agent's ledger user       (default agent)
 //   SENTRY_AGENT_TOKEN       the agent's bearer token. The participants require
-//                            one; locally, `python3 scripts/ledger_token.py agent`
-//                            mints it. It is the agent's whole credential: the
-//                            participant grants it CanActAs(agent) and no more.
+//                            one; locally, `python3 scripts/ledger_token.py agent agentbox`
+//                            mints it. It is the agent's whole credential: it is
+//                            valid on agentbox only, which grants it CanActAs(agent)
+//                            and does not host the owner at all.
 
-const WALLET = process.env.SENTRY_WALLET_API ?? 'http://localhost:6864'
-const COUNTERPARTY = process.env.SENTRY_COUNTERPARTY_API ?? 'http://localhost:7864'
+const WALLET = process.env.SENTRY_WALLET_API ?? 'http://localhost:9864'
 const AGENT_USER = process.env.SENTRY_AGENT_USER ?? 'agent'
 const TOKEN = process.env.SENTRY_AGENT_TOKEN ?? null
 

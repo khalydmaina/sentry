@@ -9,6 +9,13 @@
 export const HOSTED =
   import.meta.env.PROD && typeof window !== 'undefined' && !['localhost', '127.0.0.1'].includes(window.location.hostname)
 
+/**
+ * True inside a GitHub Codespace, where .devcontainer/start.sh boots the
+ * ledger in the background as the desk opens, so "offline" there usually
+ * means "still starting" rather than "never started".
+ */
+export const CODESPACE = typeof window !== 'undefined' && window.location.hostname.endsWith('.app.github.dev')
+
 export interface CreatedEvent {
   contractId: string
   templateId: string
@@ -76,17 +83,18 @@ async function call<T>(method: 'GET' | 'POST', path: string, body?: unknown, as?
  * Which participant node to ask. Each node serves its own JSON Ledger API and
  * only ever holds contracts its own parties are stakeholders on.
  */
-export const NODES = ['wallet', 'counterparty', 'governance'] as const
+export const NODES = ['wallet', 'counterparty', 'governance', 'agent'] as const
 export type Node = (typeof NODES)[number]
 
-export const NODE_NAME: Record<Node, string> = { wallet: 'sandbox', counterparty: 'pebblebox', governance: 'sidebox' }
-export const NODE_PORT: Record<Node, number> = { wallet: 6864, counterparty: 7864, governance: 8864 }
+export const NODE_NAME: Record<Node, string> = { wallet: 'sandbox', counterparty: 'pebblebox', governance: 'sidebox', agent: 'agentbox' }
+export const NODE_PORT: Record<Node, number> = { wallet: 6864, counterparty: 7864, governance: 8864, agent: 9864 }
 
 /** What each node is for, shown where the distinction matters. */
 export const NODE_ROLE: Record<Node, string> = {
-  wallet: 'hosts the owner and the agent',
+  wallet: 'hosts the owner',
   counterparty: 'hosts the bank and the counterparties, and not the owner',
   governance: 'a second host for the owner, nobody\'s counterparty',
+  agent: 'hosts the agent alone, and not the owner',
 }
 
 /** Dev-server proxy prefix for a node. The wallet node is served at the root. */
