@@ -105,8 +105,11 @@ function WalletChip() {
     )
   }
   return (
-    <span className="chip quiet" title="No CIP-0103 wallet announced itself. The demo runs as this ledger's own users.">
-      No wallet
+    <span
+      className="chip quiet"
+      title="No Canton wallet extension (CIP-0103) announced itself, so the desk acts as this ledger's demo users. Install one to sign as yourself."
+    >
+      Demo users
     </span>
   )
 }
