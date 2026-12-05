@@ -59,7 +59,7 @@ jobs:
           retention-days: 14
 
   mutants:
-    name: Seven deliberate bugs, each caught by the tests
+    name: Eleven deliberate bugs, each caught by the tests
     runs-on: ubuntu-latest
     timeout-minutes: 45
     steps:
