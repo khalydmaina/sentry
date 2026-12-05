@@ -25,14 +25,14 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 45
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
-      - uses: actions/setup-java@v4
+      - uses: actions/setup-java@v6
         with:
           distribution: temurin
           java-version: '21'
 
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v7
         with:
           node-version: '22'
 
@@ -49,7 +49,7 @@ jobs:
 
       - name: Keep the ledger logs
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: ledger-logs
           path: |
@@ -57,15 +57,18 @@ jobs:
             .ledger/*.out
             .ledger/log/
           retention-days: 14
+          # Every path above is a hidden directory, which upload-artifact
+          # skips by default: without this the step uploaded nothing.
+          include-hidden-files: true
 
   mutants:
     name: Eleven deliberate bugs, each caught by the tests
     runs-on: ubuntu-latest
     timeout-minutes: 45
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
-      - uses: actions/setup-java@v4
+      - uses: actions/setup-java@v6
         with:
           distribution: temurin
           java-version: '21'
